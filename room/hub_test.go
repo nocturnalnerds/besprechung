@@ -47,14 +47,14 @@ func TestNotify(t *testing.T) {
 	alice := h.Join("lobby", "alice")
 	bob := h.Join("lobby", "bob")
 
-	want := Event{Type: EventJoined, UserID: "bob"}
+	want := Event{Type: EventJoined, UserID: "bob", UserList: nil}
 	if got := <-alice; got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
 	h.Leave("lobby", "bob")
 
-	want = Event{Type: EventLeft, UserID: "bob"}
+	want = Event{Type: EventLeft, UserID: "bob", UserList: nil}
 	if got := <-alice; got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}

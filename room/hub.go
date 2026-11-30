@@ -6,8 +6,8 @@ const (
 )
 
 type Event struct {
-	Type   string `json:"type"`
-	UserID string `json:"useId"`
+	Type     string   `json:"type"`
+	UserID   string   `json:"useId"`
 }
 
 type member struct {
