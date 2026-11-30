@@ -1,6 +1,9 @@
 package room
 
-import "encoding/json"
+import (
+	"besprechung/model"
+	"encoding/json"
+)
 
 const (
 	EventJoined  = "joined"
@@ -8,13 +11,6 @@ const (
 	EventWelcome = "welcome"
 	EventSignal  = "signal"
 )
-
-type Event struct {
-	Type     string          `json:"type"`
-	UserID   string          `json:"userId"`
-	UserList []string        `json:"userList,omitempty"`
-	Data     json.RawMessage `json:"data,omitempty"`
-}
 
 type message struct {
 	room string
@@ -26,7 +22,7 @@ type message struct {
 type member struct {
 	room   string
 	userID string
-	events chan Event
+	events chan model.Event
 }
 
 type countRequest struct {
@@ -51,7 +47,7 @@ func NewHub() *Hub {
 }
 
 func (h *Hub) Run() {
-	rooms := make(map[string]map[string]chan Event)
+	rooms := make(map[string]map[string]chan model.Event)
 
 	for {
 		select {
@@ -61,11 +57,11 @@ func (h *Hub) Run() {
 				userList = append(userList, userId)
 			}
 
-			m.events <- Event{Type: EventWelcome, UserID: m.userID, UserList: userList}
+			m.events <- model.Event{Type: EventWelcome, UserID: m.userID, UserList: userList}
 
-			notify(rooms[m.room], Event{Type: EventJoined, UserID: m.userID})
+			notify(rooms[m.room], model.Event{Type: EventJoined, UserID: m.userID})
 			if rooms[m.room] == nil {
-				rooms[m.room] = make(map[string]chan Event)
+				rooms[m.room] = make(map[string]chan model.Event)
 			}
 			rooms[m.room][m.userID] = m.events
 		case m := <-h.leave:
@@ -75,7 +71,7 @@ func (h *Hub) Run() {
 			}
 			delete(rooms[m.room], m.userID)
 			close(ch)
-			notify(rooms[m.room], Event{Type: EventLeft, UserID: m.userID})
+			notify(rooms[m.room], model.Event{Type: EventLeft, UserID: m.userID})
 			if len(rooms[m.room]) == 0 {
 				delete(rooms, m.room)
 			}
@@ -93,15 +89,15 @@ func (h *Hub) Run() {
 			}
 
 			select {
-			case ch <- Event{Type: EventSignal, UserID: m.from, Data: m.data}:
+			case ch <- model.Event{Type: EventSignal, UserID: m.from, Data: m.data}:
 			default: // receiver is too slow: drop it
 			}
 		}
 	}
 }
 
-func (h *Hub) Join(room, userID string) <-chan Event {
-	events := make(chan Event, 16)
+func (h *Hub) Join(room, userID string) <-chan model.Event {
+	events := make(chan model.Event, 16)
 	h.join <- member{room: room, userID: userID, events: events}
 	return events
 }
@@ -120,7 +116,7 @@ func (h *Hub) Send(room, from, to string, data json.RawMessage) {
 	h.send <- message{room: room, from: from, to: to, data: data}
 }
 
-func notify(users map[string]chan Event, e Event) {
+func notify(users map[string]chan model.Event, e model.Event) {
 	for _, ch := range users {
 		select {
 		case ch <- e:

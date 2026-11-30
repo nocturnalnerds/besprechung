@@ -1,6 +1,7 @@
 package room
 
 import (
+	"besprechung/model"
 	"encoding/json"
 	"reflect"
 	"strconv"
@@ -54,14 +55,14 @@ func TestNotify(t *testing.T) {
 	}
 	<-bob // discard Bob's welcome
 
-	want := Event{Type: EventJoined, UserID: "bob"}
+	want := model.Event{Type: EventJoined, UserID: "bob"}
 	if got := <-alice; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
 	h.Leave("lobby", "bob")
 
-	want = Event{Type: EventLeft, UserID: "bob"}
+	want = model.Event{Type: EventLeft, UserID: "bob"}
 	if got := <-alice; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}

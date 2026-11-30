@@ -1,0 +1,28 @@
+package handler
+
+import (
+	"besprechung/model"
+	"besprechung/room"
+	"encoding/json"
+	"net/http"
+)
+
+func SignalHandler(hub *room.Hub) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		roomName := r.PathValue("roomName")
+		from := r.URL.Query().Get("user")
+
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10) // limit: 64 KiB
+
+		var req model.Signal
+		err := json.NewDecoder(r.Body).Decode(&req)
+
+		if err != nil || from == "" || req.To == "" || len(req.Data) == 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		hub.Send(roomName, from, req.To, req.Data)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
