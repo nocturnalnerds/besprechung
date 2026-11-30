@@ -2,12 +2,16 @@ package main
 
 import (
 	"besprechung/handler"
+	"besprechung/room"
 	"fmt"
 	"net/http"
 )
 
 func main() {
+	hub := room.NewHub()
+	go hub.Run()
 
+	http.HandleFunc("GET /rooms/{roomName}/events", handler.EventsHandler(hub))
 	http.HandleFunc("GET /health", handler.HandleHealth)
 	http.HandleFunc("GET /rooms/{roomName}", handler.RoomHandler)
 	fmt.Println("Server running at 127.0.0.1:8080")
