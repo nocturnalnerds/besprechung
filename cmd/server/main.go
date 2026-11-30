@@ -2,6 +2,7 @@ package main
 
 import (
 	"besprechung/handler"
+	"besprechung/middleware"
 	"besprechung/room"
 	"fmt"
 	"net/http"
@@ -16,7 +17,7 @@ func main() {
 	http.HandleFunc("GET /rooms/{roomName}", handler.RoomHandler)
 	http.HandleFunc("POST /rooms/{roomName}/signal", handler.SignalHandler(hub))
 	fmt.Println("Server running at 127.0.0.1:8080")
-	err := http.ListenAndServe("127.0.0.1:8080", nil)
+	err := http.ListenAndServe("127.0.0.1:8080", middleware.CORS("http://localhost:3000", http.DefaultServeMux))
 	if err != nil {
 		fmt.Println("failed to listen", err)
 	}
