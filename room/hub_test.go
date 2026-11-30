@@ -1,6 +1,8 @@
 package room
 
 import (
+	"encoding/json"
+	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -47,19 +49,47 @@ func TestNotify(t *testing.T) {
 	alice := h.Join("lobby", "alice")
 	bob := h.Join("lobby", "bob")
 
-	want := Event{Type: EventJoined, UserID: "bob", UserList: nil}
-	if got := <-alice; got != want {
+	if got := <-alice; got.Type != EventWelcome {
+		t.Fatalf("got %+v, want welcome", got)
+	}
+	<-bob // discard Bob's welcome
+
+	want := Event{Type: EventJoined, UserID: "bob"}
+	if got := <-alice; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
 	h.Leave("lobby", "bob")
 
-	want = Event{Type: EventLeft, UserID: "bob", UserList: nil}
-	if got := <-alice; got != want {
+	want = Event{Type: EventLeft, UserID: "bob"}
+	if got := <-alice; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
 	if _, open := <-bob; open {
 		t.Fatal("bob's channel should be closed")
+	}
+}
+
+func TestSend(t *testing.T) {
+	h := NewHub()
+	go h.Run()
+
+	h.Join("lobby", "alice")
+	bob := h.Join("lobby", "bob")
+	carol := h.Join("lobby", "carol")
+	<-bob   // welcome
+	<-bob   // carol joined
+	<-carol // welcome
+
+	h.Send("lobby", "alice", "bob", json.RawMessage(`"hi"`))
+
+	if got := <-bob; got.Type != EventSignal || got.UserID != "alice" {
+		t.Fatalf("got %+v", got)
+	}
+
+	h.Count("lobby") // returns only after the hub finished the send
+	if len(carol) != 0 {
+		t.Fatal("carol should receive nothing")
 	}
 }
