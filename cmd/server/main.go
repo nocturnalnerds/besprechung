@@ -7,11 +7,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 )
 
-var ctx = context.Background()
-
 func main() {
+	// Trap os.Interrupt and SIGTERM
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	hub := room.NewHub()
 	go hub.Run(ctx)
 
@@ -19,10 +25,30 @@ func main() {
 	http.HandleFunc("GET /health", handler.HandleHealth)
 	http.HandleFunc("GET /rooms/{roomName}", handler.RoomHandler)
 	http.HandleFunc("POST /rooms/{roomName}/signal", handler.SignalHandler(hub))
-	fmt.Println("Server running at 127.0.0.1:8080")
-	err := http.ListenAndServe("127.0.0.1:8080", middleware.CORS("http://localhost:3000", http.DefaultServeMux))
-	if err != nil {
-		fmt.Println("failed to listen", err)
+
+	srv := &http.Server{
+		Addr:              "127.0.0.1:8080",
+		Handler:           middleware.CORS("http://localhost:3000", http.DefaultServeMux),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+	fmt.Println("Server running at", srv.Addr)
+
+	select {
+	case err := <-errCh:
+		fmt.Println("failed to listen:", err)
+		return
+	// trap Ctrl + C, SIGTERM / SIGINT???
+	case <-ctx.Done():
+		fmt.Println("shutting down...")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		fmt.Println("shutdown:", err)
 	}
 
 }
