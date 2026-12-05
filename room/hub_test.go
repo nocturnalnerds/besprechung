@@ -4,7 +4,6 @@ import (
 	"besprechung/model"
 	"encoding/json"
 	"reflect"
-	"strconv"
 	"sync"
 	"testing"
 )
@@ -16,17 +15,17 @@ func TestConcurrentJoin(t *testing.T) {
 	go h.Run()
 
 	var wg sync.WaitGroup
-	for i := range 100 {
+	for range want {
 		wg.Add(1)
 		go func() {
-			defer wg.Done()                  // tell wg this goroutine finished
-			h.Join("lobby", strconv.Itoa(i)) // a unique ID each time
+			defer wg.Done()
+			h.Join("lobby") // the hub now makes each ID
 		}()
 	}
 	wg.Wait()
 
 	if got := h.Count("lobby"); got != want {
-		t.Fatalf("got %d users, want 100", got)
+		t.Fatalf("got %d users, want %d", got, want)
 	}
 }
 
@@ -34,9 +33,9 @@ func TestLeave(t *testing.T) {
 	h := NewHub()
 	go h.Run()
 
-	h.Join("lobby", "alice")
-	h.Join("lobby", "bob")
-	h.Leave("lobby", "alice")
+	aliceID, _ := h.Join("lobby")
+	h.Join("lobby")
+	h.Leave("lobby", aliceID)
 
 	if got := h.Count("lobby"); got != 1 {
 		t.Fatalf("got %d users, want %d", got, 1)
@@ -47,22 +46,22 @@ func TestNotify(t *testing.T) {
 	h := NewHub()
 	go h.Run()
 
-	alice := h.Join("lobby", "alice")
-	bob := h.Join("lobby", "bob")
+	_, alice := h.Join("lobby")
+	bobID, bob := h.Join("lobby")
 
 	if got := <-alice; got.Type != EventWelcome {
 		t.Fatalf("got %+v, want welcome", got)
 	}
 	<-bob // discard Bob's welcome
 
-	want := model.Event{Type: EventJoined, UserID: "bob"}
+	want := model.Event{Type: EventJoined, UserID: bobID}
 	if got := <-alice; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
-	h.Leave("lobby", "bob")
+	h.Leave("lobby", bobID)
 
-	want = model.Event{Type: EventLeft, UserID: "bob"}
+	want = model.Event{Type: EventLeft, UserID: bobID}
 	if got := <-alice; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -76,21 +75,36 @@ func TestSend(t *testing.T) {
 	h := NewHub()
 	go h.Run()
 
-	h.Join("lobby", "alice")
-	bob := h.Join("lobby", "bob")
-	carol := h.Join("lobby", "carol")
+	aliceID, _ := h.Join("lobby")
+	bobID, bob := h.Join("lobby")
+	_, carol := h.Join("lobby")
 	<-bob   // welcome
 	<-bob   // carol joined
 	<-carol // welcome
 
-	h.Send("lobby", "alice", "bob", json.RawMessage(`"hi"`))
+	h.Send("lobby", aliceID, bobID, json.RawMessage(`"hi"`))
 
-	if got := <-bob; got.Type != EventSignal || got.UserID != "alice" {
+	if got := <-bob; got.Type != EventSignal || got.UserID != aliceID {
 		t.Fatalf("got %+v", got)
 	}
 
 	h.Count("lobby") // returns only after the hub finished the send
 	if len(carol) != 0 {
 		t.Fatal("carol should receive nothing")
+	}
+}
+
+func TestUniqueIDs(t *testing.T) {
+	h := NewHub()
+	go h.Run()
+
+	id1, _ := h.Join("lobby")
+	id2, _ := h.Join("lobby")
+
+	if id1 == id2 {
+		t.Fatal("IDs should differ")
+	}
+	if got := h.Count("lobby"); got != 2 {
+		t.Fatalf("got %d users, want 2", got)
 	}
 }

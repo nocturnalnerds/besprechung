@@ -2,6 +2,7 @@ package room
 
 import (
 	"besprechung/model"
+	"crypto/rand"
 	"encoding/json"
 )
 
@@ -96,10 +97,11 @@ func (h *Hub) Run() {
 	}
 }
 
-func (h *Hub) Join(room, userID string) <-chan model.Event {
-	events := make(chan model.Event, 16)
-	h.join <- member{room: room, userID: userID, events: events}
-	return events
+func (h *Hub) Join(room string) (string, <-chan model.Event) {
+	events := make(chan model.Event, 16) // limit 16 concurrent, server mahal jancok
+	userId := rand.Text()
+	h.join <- member{room: room, userID: userId, events: events}
+	return userId, events
 }
 
 func (h *Hub) Leave(room, userID string) {

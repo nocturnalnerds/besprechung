@@ -11,9 +11,8 @@ import (
 func EventsHandler(hub *room.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		roomName := r.PathValue("roomName")
-		userID := r.URL.Query().Get("user")
 
-		if len(roomName) > 64 || userID == "" {
+		if len(roomName) > 64 {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(model.ErrorResponse{ErrorMessage: "Bad Request", ErrorCode: 400})
@@ -24,8 +23,8 @@ func EventsHandler(hub *room.Hub) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache")
 		rc := http.NewResponseController(w)
 
-		events := hub.Join(roomName, userID)
-		defer hub.Leave(roomName, userID)
+		userId, events := hub.Join(roomName)
+		defer hub.Leave(roomName, userId)
 		if err := rc.Flush(); err != nil { // send headers now
 			return
 		}
