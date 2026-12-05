@@ -3,6 +3,7 @@ package room
 import (
 	"besprechung/model"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 )
 
@@ -13,17 +14,24 @@ const (
 	EventSignal  = "signal"
 )
 
+type client struct {
+	events chan model.Event
+	token  string
+}
+
 type message struct {
-	room string
-	from string
-	to   string
-	data json.RawMessage
+	room  string
+	from  string
+	token string
+	to    string
+	data  json.RawMessage
 }
 
 type member struct {
 	room   string
 	userID string
 	events chan model.Event
+	token  string
 }
 
 type countRequest struct {
@@ -48,7 +56,7 @@ func NewHub() *Hub {
 }
 
 func (h *Hub) Run() {
-	rooms := make(map[string]map[string]chan model.Event)
+	rooms := make(map[string]map[string]client)
 
 	for {
 		select {
@@ -58,20 +66,20 @@ func (h *Hub) Run() {
 				userList = append(userList, userId)
 			}
 
-			m.events <- model.Event{Type: EventWelcome, UserID: m.userID, UserList: userList}
+			m.events <- model.Event{Type: EventWelcome, UserID: m.userID, UserList: userList, Token: m.token}
 
 			notify(rooms[m.room], model.Event{Type: EventJoined, UserID: m.userID})
 			if rooms[m.room] == nil {
-				rooms[m.room] = make(map[string]chan model.Event)
+				rooms[m.room] = make(map[string]client)
 			}
-			rooms[m.room][m.userID] = m.events
+			rooms[m.room][m.userID] = client{events: m.events, token: m.token}
 		case m := <-h.leave:
 			ch, ok := rooms[m.room][m.userID]
 			if !ok {
 				continue // not in room, tunggu
 			}
 			delete(rooms[m.room], m.userID)
-			close(ch)
+			close(ch.events)
 			notify(rooms[m.room], model.Event{Type: EventLeft, UserID: m.userID})
 			if len(rooms[m.room]) == 0 {
 				delete(rooms, m.room)
@@ -79,18 +87,18 @@ func (h *Hub) Run() {
 		case m := <-h.count:
 			m.reply <- len(rooms[m.room])
 		case m := <-h.send:
-			if _, ok := rooms[m.room][m.from]; !ok {
+			if sender, ok := rooms[m.room][m.from]; !ok || subtle.ConstantTimeCompare([]byte(sender.token), []byte(m.token)) != 1 {
 				continue
 			}
 
-			ch, ok := rooms[m.room][m.to]
+			receiver, ok := rooms[m.room][m.to]
 
 			if !ok {
 				continue
 			}
 
 			select {
-			case ch <- model.Event{Type: EventSignal, UserID: m.from, Data: m.data}:
+			case receiver.events <- model.Event{Type: EventSignal, UserID: m.from, Data: m.data}:
 			default: // receiver is too slow: drop it
 			}
 		}
@@ -98,9 +106,10 @@ func (h *Hub) Run() {
 }
 
 func (h *Hub) Join(room string) (string, <-chan model.Event) {
-	events := make(chan model.Event, 16) // limit 16 concurrent, server mahal jancok
+	events := make(chan model.Event, 16) // max 16 event buffer, mahal server cok
 	userId := rand.Text()
-	h.join <- member{room: room, userID: userId, events: events}
+	token := rand.Text()
+	h.join <- member{room: room, userID: userId, events: events, token: token}
 	return userId, events
 }
 
@@ -114,14 +123,14 @@ func (h *Hub) Count(room string) int {
 	return <-reply
 }
 
-func (h *Hub) Send(room, from, to string, data json.RawMessage) {
-	h.send <- message{room: room, from: from, to: to, data: data}
+func (h *Hub) Send(room, from, token, to string, data json.RawMessage) {
+	h.send <- message{room: room, from: from, to: to, data: data, token: token}
 }
 
-func notify(users map[string]chan model.Event, e model.Event) {
+func notify(users map[string]client, e model.Event) {
 	for _, ch := range users {
 		select {
-		case ch <- e:
+		case ch.events <- e:
 		default:
 		}
 	}

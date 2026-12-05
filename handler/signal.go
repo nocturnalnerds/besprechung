@@ -5,6 +5,7 @@ import (
 	"besprechung/room"
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 func SignalHandler(hub *room.Hub) http.HandlerFunc {
@@ -21,8 +22,13 @@ func SignalHandler(hub *room.Hub) http.HandlerFunc {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if token == "" {
+			w.WriteHeader(http.StatusUnauthorized) // 401
+			return
+		}
 
-		hub.Send(roomName, from, req.To, req.Data)
+		hub.Send(roomName, from, token, req.To, req.Data)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

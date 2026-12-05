@@ -75,14 +75,15 @@ func TestSend(t *testing.T) {
 	h := NewHub()
 	go h.Run()
 
-	aliceID, _ := h.Join("lobby")
+	aliceID, alice := h.Join("lobby")
 	bobID, bob := h.Join("lobby")
 	_, carol := h.Join("lobby")
+	aliceWelcome := <-alice
 	<-bob   // welcome
 	<-bob   // carol joined
 	<-carol // welcome
 
-	h.Send("lobby", aliceID, bobID, json.RawMessage(`"hi"`))
+	h.Send("lobby", aliceID, aliceWelcome.Token, bobID, json.RawMessage(`"hi"`))
 
 	if got := <-bob; got.Type != EventSignal || got.UserID != aliceID {
 		t.Fatalf("got %+v", got)
@@ -106,5 +107,21 @@ func TestUniqueIDs(t *testing.T) {
 	}
 	if got := h.Count("lobby"); got != 2 {
 		t.Fatalf("got %d users, want 2", got)
+	}
+}
+
+func TestSendRejectsWrongToken(t *testing.T) {
+	h := NewHub()
+	go h.Run()
+
+	aliceID, _ := h.Join("lobby")
+	bobID, bob := h.Join("lobby")
+	<-bob // welcome
+
+	h.Send("lobby", aliceID, "wrong", bobID, json.RawMessage(`"hi"`))
+
+	h.Count("lobby") // returns only after the hub finished the send
+	if len(bob) != 0 {
+		t.Fatal("bob should receive nothing")
 	}
 }

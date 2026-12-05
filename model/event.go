@@ -7,4 +7,5 @@ type Event struct {
 	UserID   string          `json:"userId"`
 	UserList []string        `json:"userList,omitempty"`
 	Data     json.RawMessage `json:"data,omitempty"`
+	Token    string          `json:"token,omitempty"`
 }
