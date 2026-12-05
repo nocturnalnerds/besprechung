@@ -1,5 +1,12 @@
 package model
 
+import "errors"
+
+var (
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrNoPeer       = errors.New("peer not found")
+)
+
 type ErrorResponse struct {
 	ErrorMessage string `json:"message"`
 	ErrorCode    int    `json:"status"`

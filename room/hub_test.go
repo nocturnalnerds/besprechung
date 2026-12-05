@@ -3,6 +3,7 @@ package room
 import (
 	"besprechung/model"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
@@ -123,5 +124,18 @@ func TestSendRejectsWrongToken(t *testing.T) {
 	h.Count("lobby") // returns only after the hub finished the send
 	if len(bob) != 0 {
 		t.Fatal("bob should receive nothing")
+	}
+}
+
+func TestSendUnknownPeer(t *testing.T) {
+	h := NewHub()
+	go h.Run()
+
+	aliceID, alice := h.Join("lobby")
+	aliceWelcome := <-alice
+
+	err := h.Send("lobby", aliceID, aliceWelcome.Token, "nobody", json.RawMessage(`"hi"`))
+	if !errors.Is(err, model.ErrNoPeer) {
+		t.Fatalf("got %v, want ErrNoPeer", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"besprechung/model"
 	"besprechung/room"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -28,7 +29,16 @@ func SignalHandler(hub *room.Hub) http.HandlerFunc {
 			return
 		}
 
-		hub.Send(roomName, from, token, req.To, req.Data)
-		w.WriteHeader(http.StatusNoContent)
+		err = hub.Send(roomName, from, token, req.To, req.Data)
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, model.ErrUnauthorized):
+			w.WriteHeader(http.StatusUnauthorized)
+		case errors.Is(err, model.ErrNoPeer):
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
 	}
 }

@@ -25,6 +25,7 @@ type message struct {
 	token string
 	to    string
 	data  json.RawMessage
+	reply chan error
 }
 
 type member struct {
@@ -88,12 +89,14 @@ func (h *Hub) Run() {
 			m.reply <- len(rooms[m.room])
 		case m := <-h.send:
 			if sender, ok := rooms[m.room][m.from]; !ok || subtle.ConstantTimeCompare([]byte(sender.token), []byte(m.token)) != 1 {
+				m.reply <- model.ErrUnauthorized
 				continue
 			}
 
 			receiver, ok := rooms[m.room][m.to]
 
 			if !ok {
+				m.reply <- model.ErrNoPeer
 				continue
 			}
 
@@ -101,6 +104,8 @@ func (h *Hub) Run() {
 			case receiver.events <- model.Event{Type: EventSignal, UserID: m.from, Data: m.data}:
 			default: // receiver is too slow: drop it
 			}
+
+			m.reply <- nil
 		}
 	}
 }
@@ -123,8 +128,10 @@ func (h *Hub) Count(room string) int {
 	return <-reply
 }
 
-func (h *Hub) Send(room, from, token, to string, data json.RawMessage) {
-	h.send <- message{room: room, from: from, to: to, data: data, token: token}
+func (h *Hub) Send(room, from, token, to string, data json.RawMessage) error {
+	reply := make(chan error, 1)
+	h.send <- message{room: room, from: from, to: to, data: data, token: token, reply: reply}
+	return <-reply
 }
 
 func notify(users map[string]client, e model.Event) {
