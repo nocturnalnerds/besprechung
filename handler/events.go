@@ -4,6 +4,7 @@ import (
 	"besprechung/model"
 	"besprechung/room"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -18,12 +19,23 @@ func EventsHandler(hub *room.Hub) http.HandlerFunc {
 			json.NewEncoder(w).Encode(model.ErrorResponse{ErrorMessage: "Bad Request", ErrorCode: 400})
 			return
 		}
+		userId, events, err := hub.Join(roomName)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, model.ErrRoomFull) {
+				status = http.StatusConflict // 409
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(model.ErrorResponse{ErrorMessage: http.StatusText(status), ErrorCode: status})
+			return
+		}
+		defer hub.Leave(roomName, userId)
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		rc := http.NewResponseController(w)
 
-		userId, events := hub.Join(roomName)
 		defer hub.Leave(roomName, userId)
 		if err := rc.Flush(); err != nil { // send headers now
 			return

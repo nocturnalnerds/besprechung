@@ -4,13 +4,16 @@ import (
 	"besprechung/handler"
 	"besprechung/middleware"
 	"besprechung/room"
+	"context"
 	"fmt"
 	"net/http"
 )
 
+var ctx = context.Background()
+
 func main() {
 	hub := room.NewHub()
-	go hub.Run()
+	go hub.Run(ctx)
 
 	http.HandleFunc("GET /rooms/{roomName}/events", handler.EventsHandler(hub))
 	http.HandleFunc("GET /health", handler.HandleHealth)

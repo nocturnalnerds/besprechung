@@ -5,6 +5,8 @@ import "errors"
 var (
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrNoPeer       = errors.New("peer not found")
+	ErrRoomFull     = errors.New("room is full")
+	ErrClosed       = errors.New("connection closed")
 )
 
 type ErrorResponse struct {

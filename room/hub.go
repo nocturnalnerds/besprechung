@@ -2,6 +2,7 @@ package room
 
 import (
 	"besprechung/model"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
@@ -13,6 +14,8 @@ const (
 	EventWelcome = "welcome"
 	EventSignal  = "signal"
 )
+
+const maxPeers = 6
 
 type client struct {
 	events chan model.Event
@@ -33,6 +36,7 @@ type member struct {
 	userID string
 	events chan model.Event
 	token  string
+	reply  chan error
 }
 
 type countRequest struct {
@@ -45,6 +49,7 @@ type Hub struct {
 	leave chan member
 	count chan countRequest
 	send  chan message
+	done  chan struct{}
 }
 
 func NewHub() *Hub {
@@ -53,15 +58,23 @@ func NewHub() *Hub {
 		leave: make(chan member),
 		count: make(chan countRequest),
 		send:  make(chan message),
+		done:  make(chan struct{}),
 	}
 }
 
-func (h *Hub) Run() {
+func (h *Hub) Run(ctx context.Context) {
+
+	defer close(h.done)
+
 	rooms := make(map[string]map[string]client)
 
 	for {
 		select {
 		case m := <-h.join:
+			if len(rooms[m.room]) >= maxPeers {
+				m.reply <- model.ErrRoomFull
+				continue
+			}
 			var userList []string
 			for userId := range rooms[m.room] {
 				userList = append(userList, userId)
@@ -74,6 +87,8 @@ func (h *Hub) Run() {
 				rooms[m.room] = make(map[string]client)
 			}
 			rooms[m.room][m.userID] = client{events: m.events, token: m.token}
+			m.reply <- nil
+
 		case m := <-h.leave:
 			ch, ok := rooms[m.room][m.userID]
 			if !ok {
@@ -106,31 +121,57 @@ func (h *Hub) Run() {
 			}
 
 			m.reply <- nil
+		case <-ctx.Done():
+			for _, users := range rooms { // every room
+				for _, c := range users { // every client in it
+					close(c.events)
+				}
+			}
+			return
 		}
 	}
 }
 
-func (h *Hub) Join(room string) (string, <-chan model.Event) {
-	events := make(chan model.Event, 16) // max 16 event buffer, mahal server cok
-	userId := rand.Text()
-	token := rand.Text()
-	h.join <- member{room: room, userID: userId, events: events, token: token}
-	return userId, events
+func (h *Hub) Join(room string) (string, <-chan model.Event, error) {
+	events := make(chan model.Event, 16)
+	userId, token := rand.Text(), rand.Text()
+	reply := make(chan error, 1)
+
+	select {
+	case h.join <- member{room: room, userID: userId, events: events, token: token, reply: reply}:
+	case <-h.done:
+		return "", nil, model.ErrClosed
+	}
+	if err := <-reply; err != nil {
+		return "", nil, err
+	}
+	return userId, events, nil
 }
 
 func (h *Hub) Leave(room, userID string) {
-	h.leave <- member{room: room, userID: userID}
+	select {
+	case h.leave <- member{room: room, userID: userID}:
+	case <-h.done:
+	}
 }
 
 func (h *Hub) Count(room string) int {
-	reply := make(chan int)
-	h.count <- countRequest{room: room, reply: reply}
+	reply := make(chan int, 1)
+	select {
+	case h.count <- countRequest{room: room, reply: reply}:
+	case <-h.done:
+		return 0
+	}
 	return <-reply
 }
 
 func (h *Hub) Send(room, from, token, to string, data json.RawMessage) error {
 	reply := make(chan error, 1)
-	h.send <- message{room: room, from: from, to: to, data: data, token: token, reply: reply}
+	select {
+	case h.send <- message{room: room, from: from, to: to, data: data, token: token, reply: reply}:
+	case <-h.done:
+		return model.ErrClosed
+	}
 	return <-reply
 }
 
