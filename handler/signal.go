@@ -13,7 +13,7 @@ func SignalHandler(hub *room.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		roomName := r.PathValue("roomName")
 		from := r.URL.Query().Get("user")
-
+		w.Header().Set("Content-Type", "application/json")
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10) // limit: 64 KiB
 
 		var req model.Signal

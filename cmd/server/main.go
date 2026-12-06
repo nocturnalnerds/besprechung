@@ -25,6 +25,7 @@ func main() {
 	http.HandleFunc("GET /health", handler.HandleHealth)
 	http.HandleFunc("GET /rooms/{roomName}", handler.RoomHandler)
 	http.HandleFunc("POST /rooms/{roomName}/signal", handler.SignalHandler(hub))
+	http.HandleFunc("POST /rooms/{roomName}/offer", handler.OfferHandler())
 
 	srv := &http.Server{
 		Addr:              "127.0.0.1:8080",
