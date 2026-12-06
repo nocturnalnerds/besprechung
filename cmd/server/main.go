@@ -4,6 +4,7 @@ import (
 	"besprechung/handler"
 	"besprechung/middleware"
 	"besprechung/room"
+	"besprechung/sfu"
 	"context"
 	"fmt"
 	"net/http"
@@ -21,11 +22,17 @@ func main() {
 	hub := room.NewHub()
 	go hub.Run(ctx)
 
+	rooms := sfu.NewRooms()
+	go rooms.Run(ctx)
+	s := sfu.New(rooms)
+
 	http.HandleFunc("GET /rooms/{roomName}/events", handler.EventsHandler(hub))
 	http.HandleFunc("GET /health", handler.HandleHealth)
 	http.HandleFunc("GET /rooms/{roomName}", handler.RoomHandler)
 	http.HandleFunc("POST /rooms/{roomName}/signal", handler.SignalHandler(hub))
 	http.HandleFunc("POST /rooms/{roomName}/offer", handler.OfferHandler())
+	http.HandleFunc("POST /rooms/{roomName}/publish", handler.PublishHandler(s))
+	http.HandleFunc("POST /rooms/{roomName}/subscribe", handler.SubscribeHandler(s))
 
 	srv := &http.Server{
 		Addr:              "127.0.0.1:8080",

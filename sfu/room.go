@@ -8,8 +8,9 @@ import (
 )
 
 var (
-	ErrRoomBusy = errors.New("room already has a publisher")
-	ErrClosed   = errors.New("rooms registry is shut down")
+	ErrRoomBusy    = errors.New("room already has a publisher")
+	ErrClosed      = errors.New("rooms registry is shut down")
+	ErrNoPublisher = errors.New("no publisher exist")
 )
 
 type setRequest struct {
