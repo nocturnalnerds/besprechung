@@ -55,7 +55,7 @@ func EventsHandler(hub *room.Hub) http.HandlerFunc {
 				if err := rc.Flush(); err != nil {   // send it immediately
 					return
 				}
-			case <-r.Context().Done(): // client disconnected: check r.Context()
+			case <-r.Context().Done(): // client disconnected -> check r.Context()
 				return
 			}
 		}
