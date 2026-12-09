@@ -44,21 +44,30 @@ type countRequest struct {
 	reply chan int
 }
 
+type verifyRequest struct {
+	room   string
+	userId string
+	token  string
+	reply  chan error
+}
+
 type Hub struct {
-	join  chan member
-	leave chan member
-	count chan countRequest
-	send  chan message
-	done  chan struct{}
+	join   chan member
+	leave  chan member
+	count  chan countRequest
+	send   chan message
+	verify chan verifyRequest
+	done   chan struct{}
 }
 
 func NewHub() *Hub {
 	return &Hub{
-		join:  make(chan member),
-		leave: make(chan member),
-		count: make(chan countRequest),
-		send:  make(chan message),
-		done:  make(chan struct{}),
+		join:   make(chan member),
+		leave:  make(chan member),
+		count:  make(chan countRequest),
+		send:   make(chan message),
+		verify: make(chan verifyRequest),
+		done:   make(chan struct{}),
 	}
 }
 
@@ -103,7 +112,7 @@ func (h *Hub) Run(ctx context.Context) {
 		case m := <-h.count:
 			m.reply <- len(rooms[m.room])
 		case m := <-h.send:
-			if sender, ok := rooms[m.room][m.from]; !ok || subtle.ConstantTimeCompare([]byte(sender.token), []byte(m.token)) != 1 {
+			if !authorized(rooms[m.room], m.from, m.token) {
 				m.reply <- model.ErrUnauthorized
 				continue
 			}
@@ -117,9 +126,16 @@ func (h *Hub) Run(ctx context.Context) {
 
 			select {
 			case receiver.events <- model.Event{Type: EventSignal, UserID: m.from, Data: m.data}:
-			default: // receiver is too slow: drop it
+			default: // drop slow packets
 			}
 
+			m.reply <- nil
+
+		case m := <-h.verify:
+			if !authorized(rooms[m.room], m.userId, m.token) {
+				m.reply <- model.ErrUnauthorized
+				continue
+			}
 			m.reply <- nil
 		case <-ctx.Done():
 			for _, users := range rooms { // every room
@@ -182,4 +198,20 @@ func notify(users map[string]client, e model.Event) {
 		default:
 		}
 	}
+}
+
+func (h *Hub) Verify(room, userId, token string) error {
+	reply := make(chan error, 1)
+	select {
+	case h.verify <- verifyRequest{room: room, userId: userId, token: token, reply: reply}:
+	case <-h.done:
+		return model.ErrClosed
+	}
+	return <-reply
+}
+
+// helper
+func authorized(users map[string]client, userID, token string) bool {
+	c, ok := users[userID]
+	return ok && subtle.ConstantTimeCompare([]byte(c.token), []byte(token)) == 1
 }

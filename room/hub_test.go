@@ -226,3 +226,22 @@ func TestShutdown(t *testing.T) {
 		t.Fatal("calls on a stopped hub should return, not hang")
 	}
 }
+
+func TestVerify(t *testing.T) {
+	h := newHub(t)
+	aliceID, alice := join(t, h, "lobby")
+	token := (<-alice).Token // the token is in Alice's welcome event
+
+	if err := h.Verify("lobby", aliceID, token); err != nil {
+		t.Fatalf("right token: got %v", err)
+	}
+	if err := h.Verify("lobby", aliceID, "wrong"); !errors.Is(err, model.ErrUnauthorized) {
+		t.Fatalf("wrong token: got %v", err)
+	}
+	if err := h.Verify("lobby", "nobody", token); !errors.Is(err, model.ErrUnauthorized) {
+		t.Fatalf("unknown user: got %v", err)
+	}
+	if err := h.Verify("other-room", aliceID, token); !errors.Is(err, model.ErrUnauthorized) {
+		t.Fatalf("wrong room: got %v", err)
+	}
+}
