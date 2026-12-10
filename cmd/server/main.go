@@ -31,8 +31,8 @@ func main() {
 	http.HandleFunc("GET /rooms/{roomName}", handler.RoomHandler)
 	http.HandleFunc("POST /rooms/{roomName}/signal", handler.SignalHandler(hub))
 	http.HandleFunc("POST /rooms/{roomName}/offer", handler.OfferHandler())
-	http.HandleFunc("POST /rooms/{roomName}/publish", handler.PublishHandler(s))
-	http.HandleFunc("POST /rooms/{roomName}/subscribe", handler.SubscribeHandler(s))
+	http.HandleFunc("POST /rooms/{roomName}/publish", handler.PublishHandler(s, hub))
+	http.HandleFunc("POST /rooms/{roomName}/subscribe", handler.SubscribeHandler(s, hub))
 
 	srv := &http.Server{
 		Addr:              "127.0.0.1:8080",

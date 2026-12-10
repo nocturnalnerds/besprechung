@@ -1,6 +1,10 @@
 package model
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+)
 
 var (
 	ErrUnauthorized = errors.New("unauthorized")
@@ -26,4 +30,10 @@ func NewSuccessResponse[T any](status int, message string, data *T) SuccessRespo
 		Message: message,
 		Data:    data,
 	}
+}
+
+func WriteError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(ErrorResponse{ErrorMessage: msg, ErrorCode: status})
 }

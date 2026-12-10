@@ -8,29 +8,38 @@ import (
 )
 
 var (
-	ErrRoomBusy    = errors.New("room already has a publisher")
-	ErrClosed      = errors.New("rooms registry is shut down")
-	ErrNoPublisher = errors.New("no publisher exist")
+	// ErrRoomBusy    = errors.New("room already has a publisher")
+	ErrClosed            = errors.New("rooms registry is shut down")
+	ErrNoPublisher       = errors.New("no publisher exist")
+	ErrBadKind           = errors.New("bad kind")
+	ErrAlreadyPublishing = errors.New("already published")
 )
 
+type key struct{ room, user string }
+
+type Published struct {
+	Video, Audio *webrtc.TrackLocalStaticRTP
+}
+
 type setRequest struct {
-	room  string
+	k     key
+	kind  webrtc.RTPCodecType
 	track *webrtc.TrackLocalStaticRTP
 	reply chan error
 }
 
 type getReply struct {
-	track *webrtc.TrackLocalStaticRTP
-	ok    bool
+	pub Published
+	ok  bool
 }
 
 type getRequest struct {
-	room  string
+	k     key
 	reply chan getReply
 }
 
 type removeRequest struct {
-	room  string
+	k     key
 	track *webrtc.TrackLocalStaticRTP
 }
 
@@ -52,25 +61,45 @@ func NewRooms() *Rooms {
 
 func (r *Rooms) Run(ctx context.Context) {
 	defer close(r.done)
-	tracks := make(map[string]*webrtc.TrackLocalStaticRTP)
+	published := make(map[key]Published)
 
 	for {
 		select {
 		case req := <-r.set:
-			if _, exists := tracks[req.room]; exists {
-				req.reply <- ErrRoomBusy
+			p := published[req.k] // a COPY: map values aren't addressable
+			var slot **webrtc.TrackLocalStaticRTP
+			switch req.kind {
+			case webrtc.RTPCodecTypeVideo:
+				slot = &p.Video
+			case webrtc.RTPCodecTypeAudio:
+				slot = &p.Audio
+			default:
+				req.reply <- ErrBadKind
 				continue
 			}
-			tracks[req.room] = req.track
-			req.reply <- nil // success
+			if *slot != nil {
+				req.reply <- ErrAlreadyPublishing
+				continue
+			}
+			*slot = req.track
+			published[req.k] = p // write the modified copy back
+			req.reply <- nil
 
 		case req := <-r.get:
-			t, ok := tracks[req.room]
-			req.reply <- getReply{track: t, ok: ok}
+			p, found := published[req.k]
+			req.reply <- getReply{p, found && p.Video != nil && p.Audio != nil}
 
 		case req := <-r.remove:
-			if tracks[req.room] == req.track {
-				delete(tracks, req.room)
+			p := published[req.k]
+			if p.Video == req.track {
+				p.Video = nil
+			} else if p.Audio == req.track {
+				p.Audio = nil
+			}
+			if p.Video == nil && p.Audio == nil {
+				delete(published, req.k)
+			} else {
+				published[req.k] = p
 			}
 
 		case <-ctx.Done():
@@ -79,30 +108,30 @@ func (r *Rooms) Run(ctx context.Context) {
 	}
 }
 
-func (r *Rooms) Set(room string, track *webrtc.TrackLocalStaticRTP) error {
+func (r *Rooms) Set(room, user string, kind webrtc.RTPCodecType, track *webrtc.TrackLocalStaticRTP) error {
 	reply := make(chan error, 1)
 	select {
-	case r.set <- setRequest{room: room, track: track, reply: reply}:
+	case r.set <- setRequest{k: key{room, user}, kind: kind, track: track, reply: reply}:
 	case <-r.done:
 		return ErrClosed
 	}
 	return <-reply
 }
 
-func (r *Rooms) Get(room string) (*webrtc.TrackLocalStaticRTP, bool) {
+func (r *Rooms) Get(room, user string) (Published, bool) {
 	reply := make(chan getReply, 1)
 	select {
-	case r.get <- getRequest{room: room, reply: reply}:
+	case r.get <- getRequest{k: key{room, user}, reply: reply}:
 	case <-r.done:
-		return nil, false
+		return Published{}, false
 	}
 	g := <-reply
-	return g.track, g.ok
+	return g.pub, g.ok
 }
 
-func (r *Rooms) Remove(room string, track *webrtc.TrackLocalStaticRTP) {
+func (r *Rooms) Remove(room, user string, track *webrtc.TrackLocalStaticRTP) {
 	select {
-	case r.remove <- removeRequest{room: room, track: track}:
+	case r.remove <- removeRequest{k: key{room, user}, track: track}:
 	case <-r.done:
 	}
 }

@@ -1,34 +1,54 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 
+	"besprechung/model"
 	"besprechung/sfu"
 
 	"github.com/pion/webrtc/v4"
 )
 
-// decode, return 404 on fail
+// decodeOffer reads and checks the browser's offer. On failure it has already
+// answered (400 bad input, 413 too large), so the caller just returns.
 func decodeOffer(w http.ResponseWriter, r *http.Request) (webrtc.SessionDescription, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10) // limit: 64 KiB
 
 	var offer webrtc.SessionDescription
-	err := json.NewDecoder(r.Body).Decode(&offer)
-	if err != nil || offer.Type != webrtc.SDPTypeOffer || offer.SDP == "" {
-		w.WriteHeader(http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&offer); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			model.WriteError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return offer, false
+		}
+		model.WriteError(w, http.StatusBadRequest, "invalid JSON payload")
 		return offer, false
 	}
+
+	if offer.Type != webrtc.SDPTypeOffer || offer.SDP == "" {
+		model.WriteError(w, http.StatusBadRequest, "invalid SDP offer")
+		return offer, false
+	}
+
 	return offer, true
 }
 
-func PublishHandler(s *sfu.SFU) http.HandlerFunc {
+// PublishHandler lets an authenticated user send their camera and microphone.
+func PublishHandler(s *sfu.SFU, v Verifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		roomName := r.PathValue("roomName")
-		if len(roomName) > 64 {
-			w.WriteHeader(http.StatusBadRequest)
+		if roomName == "" || len(roomName) > 64 {
+			model.WriteError(w, http.StatusBadRequest, "invalid room")
+			return
+		}
+
+		// identity first: the user is whoever holds this token, not whatever the URL says
+		user, ok := authenticate(w, r, v, roomName)
+		if !ok {
 			return
 		}
 
@@ -37,18 +57,19 @@ func PublishHandler(s *sfu.SFU) http.HandlerFunc {
 			return
 		}
 
-		answer, err := s.Publish(roomName, offer)
-		switch {
-		case errors.Is(err, sfu.ErrRoomBusy):
-			w.WriteHeader(http.StatusConflict) // should be room full
-			return
-		case err != nil:
-			log.Printf("publish %s: %v", roomName, err)
-			w.WriteHeader(http.StatusInternalServerError)
+		answer, err := s.Publish(r.Context(), roomName, user, offer)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return // the client left mid-negotiation
+			}
+			log.Printf("publish %s/%s: %v", roomName, user, err)
+			model.WriteError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(answer)
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			log.Printf("publish %s/%s encode response: %v", roomName, user, err)
+		}
 	}
 }

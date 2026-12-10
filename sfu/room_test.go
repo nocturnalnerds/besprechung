@@ -9,72 +9,164 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// newRooms starts a registry and stops it automatically when the test ends.
+const (
+	video = webrtc.RTPCodecTypeVideo
+	audio = webrtc.RTPCodecTypeAudio
+)
+
+// newRooms starts a Rooms actor that is stopped when the test ends.
 func newRooms(t *testing.T) *Rooms {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	r := NewRooms()
 	go r.Run(ctx)
+	t.Cleanup(cancel)
 	return r
 }
 
-func newTrack(t *testing.T) *webrtc.TrackLocalStaticRTP {
+// newTrack makes a distinct local track of the given kind.
+// Every call returns a new pointer, which is what the registry compares.
+func newTrack(t *testing.T, kind webrtc.RTPCodecType) *webrtc.TrackLocalStaticRTP {
 	t.Helper()
-	tr, err := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", "pion")
+	mime := webrtc.MimeTypeVP8
+	if kind == audio {
+		mime = webrtc.MimeTypeOpus
+	}
+	track, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: mime}, "id", "stream",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tr
+	return track
+}
+
+// publish sets both tracks for a user and returns them.
+func publish(t *testing.T, r *Rooms, room, user string) (v, a *webrtc.TrackLocalStaticRTP) {
+	t.Helper()
+	v, a = newTrack(t, video), newTrack(t, audio)
+	if err := r.Set(room, user, video, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Set(room, user, audio, a); err != nil {
+		t.Fatal(err)
+	}
+	return v, a
 }
 
 func TestSetGet(t *testing.T) {
 	r := newRooms(t)
-	track := newTrack(t)
+	v, a := newTrack(t, video), newTrack(t, audio)
 
-	if err := r.Set("lobby", track); err != nil {
+	if err := r.Set("lobby", "alice", video, v); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := r.Get("lobby"); !ok || got != track {
-		t.Fatalf("got %v, %v; want the stored track", got, ok)
+	if _, ok := r.Get("lobby", "alice"); ok {
+		t.Fatal("video only: Get must not be ready")
 	}
-	if _, ok := r.Get("other"); ok {
-		t.Fatal("an unknown room should have no track")
+
+	if err := r.Set("lobby", "alice", audio, a); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := r.Get("lobby", "alice")
+	if !ok || p.Video != v || p.Audio != a {
+		t.Fatalf("got %+v, ok=%v", p, ok)
 	}
 }
 
-func TestSecondPublisherRejected(t *testing.T) {
+func TestGetUnknown(t *testing.T) {
 	r := newRooms(t)
-	first, second := newTrack(t), newTrack(t)
+	if _, ok := r.Get("lobby", "nobody"); ok {
+		t.Fatal("unknown user must not be found")
+	}
+}
 
-	if err := r.Set("lobby", first); err != nil {
-		t.Fatal(err)
+func TestUsersIndependent(t *testing.T) {
+	r := newRooms(t)
+	av, aa := publish(t, r, "lobby", "alice")
+	bv, ba := publish(t, r, "lobby", "bob")   // same room, other user
+	cv, ca := publish(t, r, "other", "alice") // same user, other room
+
+	for _, c := range []struct {
+		room, user string
+		v, a       *webrtc.TrackLocalStaticRTP
+	}{
+		{"lobby", "alice", av, aa},
+		{"lobby", "bob", bv, ba},
+		{"other", "alice", cv, ca},
+	} {
+		p, ok := r.Get(c.room, c.user)
+		if !ok || p.Video != c.v || p.Audio != c.a {
+			t.Errorf("%s/%s: got %+v, ok=%v", c.room, c.user, p, ok)
+		}
 	}
-	if err := r.Set("lobby", second); !errors.Is(err, ErrRoomBusy) {
-		t.Fatalf("got %v, want ErrRoomBusy", err)
+}
+
+func TestDuplicateRejected(t *testing.T) {
+	r := newRooms(t)
+	v, _ := publish(t, r, "lobby", "alice")
+
+	err := r.Set("lobby", "alice", video, newTrack(t, video))
+	if !errors.Is(err, ErrAlreadyPublishing) {
+		t.Fatalf("second video: got %v, want ErrAlreadyPublishing", err)
 	}
-	if got, _ := r.Get("lobby"); got != first {
-		t.Fatal("the first track should still be stored")
+	err = r.Set("lobby", "alice", audio, newTrack(t, audio))
+	if !errors.Is(err, ErrAlreadyPublishing) {
+		t.Fatalf("second audio: got %v, want ErrAlreadyPublishing", err)
+	}
+
+	// the rejected Set must not have replaced the original track
+	if p, _ := r.Get("lobby", "alice"); p.Video != v {
+		t.Fatal("original video track was replaced")
+	}
+}
+
+func TestBadKind(t *testing.T) {
+	r := newRooms(t)
+	err := r.Set("lobby", "alice", webrtc.RTPCodecType(0), newTrack(t, video))
+	if !errors.Is(err, ErrBadKind) {
+		t.Fatalf("got %v, want ErrBadKind", err)
 	}
 }
 
 func TestRemoveOnlyMatching(t *testing.T) {
 	r := newRooms(t)
-	track, other := newTrack(t), newTrack(t)
-	r.Set("lobby", track)
+	v, a := publish(t, r, "lobby", "alice")
 
-	r.Remove("lobby", other) // a stale cleanup: must change nothing
-	if _, ok := r.Get("lobby"); !ok {
-		t.Fatal("removing a different track must not empty the room")
+	// a track that was never stored changes nothing
+	r.Remove("lobby", "alice", newTrack(t, video))
+	if p, ok := r.Get("lobby", "alice"); !ok || p.Video != v || p.Audio != a {
+		t.Fatalf("stranger removed something: %+v, ok=%v", p, ok)
 	}
 
-	r.Remove("lobby", track)
-	if _, ok := r.Get("lobby"); ok {
-		t.Fatal("removing the stored track should empty the room")
+	// removing the real video track makes the user not ready,
+	// but the audio slot is still held
+	r.Remove("lobby", "alice", v)
+	if _, ok := r.Get("lobby", "alice"); ok {
+		t.Fatal("after removing video, Get must not be ready")
 	}
-	if err := r.Set("lobby", other); err != nil { // the room is free again
-		t.Fatal(err)
+	err := r.Set("lobby", "alice", audio, newTrack(t, audio))
+	if !errors.Is(err, ErrAlreadyPublishing) {
+		t.Fatalf("audio slot should still be taken: got %v", err)
+	}
+
+	// the video slot is free again
+	if err := r.Set("lobby", "alice", video, newTrack(t, video)); err != nil {
+		t.Fatalf("video slot should be free: %v", err)
+	}
+}
+
+func TestRemoveBothFreesEntry(t *testing.T) {
+	r := newRooms(t)
+	v, a := publish(t, r, "lobby", "alice")
+
+	r.Remove("lobby", "alice", v)
+	r.Remove("lobby", "alice", a)
+
+	// the user can publish again from scratch
+	publish(t, r, "lobby", "alice")
+	if _, ok := r.Get("lobby", "alice"); !ok {
+		t.Fatal("republish should be ready")
 	}
 }
 
@@ -87,24 +179,14 @@ func TestStopped(t *testing.T) {
 	select {
 	case <-r.done:
 	case <-time.After(time.Second):
-		t.Fatal("registry did not stop")
+		t.Fatal("Run did not stop")
 	}
 
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		track := newTrack(t)
-		if err := r.Set("lobby", track); !errors.Is(err, ErrClosed) {
-			t.Errorf("Set: got %v, want ErrClosed", err)
-		}
-		if _, ok := r.Get("lobby"); ok {
-			t.Error("Get on a stopped registry should return false")
-		}
-		r.Remove("lobby", track) // must return, not hang
-	}()
-	select {
-	case <-finished:
-	case <-time.After(time.Second):
-		t.Fatal("calls on a stopped registry should return, not hang")
+	if err := r.Set("lobby", "alice", video, newTrack(t, video)); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Set: got %v, want ErrClosed", err)
 	}
+	if _, ok := r.Get("lobby", "alice"); ok {
+		t.Fatal("Get on a stopped registry must not be ok")
+	}
+	r.Remove("lobby", "alice", newTrack(t, video)) // must not hang
 }
