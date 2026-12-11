@@ -45,10 +45,10 @@ func newTrack(t *testing.T, kind webrtc.RTPCodecType) *webrtc.TrackLocalStaticRT
 func publish(t *testing.T, r *Rooms, room, user string) (v, a *webrtc.TrackLocalStaticRTP) {
 	t.Helper()
 	v, a = newTrack(t, video), newTrack(t, audio)
-	if err := r.Set(room, user, video, v); err != nil {
+	if err := r.Set(room, user, video, v, Sources{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Set(room, user, audio, a); err != nil {
+	if err := r.Set(room, user, audio, a, Sources{}); err != nil {
 		t.Fatal(err)
 	}
 	return v, a
@@ -58,14 +58,14 @@ func TestSetGet(t *testing.T) {
 	r := newRooms(t)
 	v, a := newTrack(t, video), newTrack(t, audio)
 
-	if err := r.Set("lobby", "alice", video, v); err != nil {
+	if err := r.Set("lobby", "alice", video, v, Sources{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := r.Get("lobby", "alice"); ok {
 		t.Fatal("video only: Get must not be ready")
 	}
 
-	if err := r.Set("lobby", "alice", audio, a); err != nil {
+	if err := r.Set("lobby", "alice", audio, a, Sources{}); err != nil {
 		t.Fatal(err)
 	}
 	p, ok := r.Get("lobby", "alice")
@@ -106,11 +106,11 @@ func TestDuplicateRejected(t *testing.T) {
 	r := newRooms(t)
 	v, _ := publish(t, r, "lobby", "alice")
 
-	err := r.Set("lobby", "alice", video, newTrack(t, video))
+	err := r.Set("lobby", "alice", video, newTrack(t, video), Sources{})
 	if !errors.Is(err, ErrAlreadyPublishing) {
 		t.Fatalf("second video: got %v, want ErrAlreadyPublishing", err)
 	}
-	err = r.Set("lobby", "alice", audio, newTrack(t, audio))
+	err = r.Set("lobby", "alice", audio, newTrack(t, audio), Sources{})
 	if !errors.Is(err, ErrAlreadyPublishing) {
 		t.Fatalf("second audio: got %v, want ErrAlreadyPublishing", err)
 	}
@@ -123,7 +123,7 @@ func TestDuplicateRejected(t *testing.T) {
 
 func TestBadKind(t *testing.T) {
 	r := newRooms(t)
-	err := r.Set("lobby", "alice", webrtc.RTPCodecType(0), newTrack(t, video))
+	err := r.Set("lobby", "alice", webrtc.RTPCodecType(0), newTrack(t, video), Sources{})
 	if !errors.Is(err, ErrBadKind) {
 		t.Fatalf("got %v, want ErrBadKind", err)
 	}
@@ -145,13 +145,13 @@ func TestRemoveOnlyMatching(t *testing.T) {
 	if _, ok := r.Get("lobby", "alice"); ok {
 		t.Fatal("after removing video, Get must not be ready")
 	}
-	err := r.Set("lobby", "alice", audio, newTrack(t, audio))
+	err := r.Set("lobby", "alice", audio, newTrack(t, audio), Sources{})
 	if !errors.Is(err, ErrAlreadyPublishing) {
 		t.Fatalf("audio slot should still be taken: got %v", err)
 	}
 
 	// the video slot is free again
-	if err := r.Set("lobby", "alice", video, newTrack(t, video)); err != nil {
+	if err := r.Set("lobby", "alice", video, newTrack(t, video), Sources{}); err != nil {
 		t.Fatalf("video slot should be free: %v", err)
 	}
 }
@@ -182,11 +182,57 @@ func TestStopped(t *testing.T) {
 		t.Fatal("Run did not stop")
 	}
 
-	if err := r.Set("lobby", "alice", video, newTrack(t, video)); !errors.Is(err, ErrClosed) {
+	if err := r.Set("lobby", "alice", video, newTrack(t, video), Sources{}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Set: got %v, want ErrClosed", err)
 	}
 	if _, ok := r.Get("lobby", "alice"); ok {
 		t.Fatal("Get on a stopped registry must not be ok")
 	}
 	r.Remove("lobby", "alice", newTrack(t, video)) // must not hang
+}
+
+func TestKeyframeStoredAndCleared(t *testing.T) {
+	r := newRooms(t)
+	called := 0
+	done := make(chan struct{})
+	v, a := newTrack(t, video), newTrack(t, audio)
+	if err := r.Set("lobby", "alice", video, v, Sources{Keyframe: func() { called++ }, Done: done}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Set("lobby", "alice", audio, a, Sources{}); err != nil {
+		t.Fatal(err)
+	}
+
+	p, ok := r.Get("lobby", "alice")
+	if !ok || p.Keyframe == nil {
+		t.Fatalf("keyframe func missing: %+v", p)
+	}
+	if p.Done != (<-chan struct{})(done) {
+		t.Fatal("Done channel not stored")
+	}
+	p.Keyframe()
+	if called != 1 {
+		t.Fatalf("called = %d, want 1", called)
+	}
+
+	// a rejected Set must not replace the stored function
+	other := 0
+	err := r.Set("lobby", "alice", video, newTrack(t, video), Sources{Keyframe: func() { other++ }})
+	if !errors.Is(err, ErrAlreadyPublishing) {
+		t.Fatalf("got %v, want ErrAlreadyPublishing", err)
+	}
+	p, _ = r.Get("lobby", "alice")
+	p.Keyframe()
+	if called != 2 || other != 0 {
+		t.Fatalf("rejected Set replaced the keyframe func (called=%d, other=%d)", called, other)
+	}
+
+	// removing the video track clears the function with it
+	r.Remove("lobby", "alice", v)
+	if err := r.Set("lobby", "alice", video, newTrack(t, video), Sources{}); err != nil {
+		t.Fatalf("video slot should be free: %v", err)
+	}
+	if p, _ := r.Get("lobby", "alice"); p.Keyframe != nil || p.Done != nil {
+		t.Fatal("old keyframe func or Done survived Remove")
+	}
 }

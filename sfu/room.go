@@ -17,14 +17,22 @@ var (
 
 type key struct{ room, user string }
 
+type Sources struct {
+	Keyframe func()
+	Done     <-chan struct{}
+}
+
 type Published struct {
 	Video, Audio *webrtc.TrackLocalStaticRTP
+	Keyframe     func()
+	Done         <-chan struct{}
 }
 
 type setRequest struct {
 	k     key
 	kind  webrtc.RTPCodecType
 	track *webrtc.TrackLocalStaticRTP
+	src   Sources
 	reply chan error
 }
 
@@ -82,6 +90,10 @@ func (r *Rooms) Run(ctx context.Context) {
 				continue
 			}
 			*slot = req.track
+			if req.kind == webrtc.RTPCodecTypeVideo {
+				p.Keyframe = req.src.Keyframe
+				p.Done = req.src.Done
+			}
 			published[req.k] = p // write the modified copy back
 			req.reply <- nil
 
@@ -92,6 +104,8 @@ func (r *Rooms) Run(ctx context.Context) {
 		case req := <-r.remove:
 			p := published[req.k]
 			if p.Video == req.track {
+				// reset keyframe, jangan lupa jancok
+				p.Keyframe = nil
 				p.Video = nil
 			} else if p.Audio == req.track {
 				p.Audio = nil
@@ -108,10 +122,10 @@ func (r *Rooms) Run(ctx context.Context) {
 	}
 }
 
-func (r *Rooms) Set(room, user string, kind webrtc.RTPCodecType, track *webrtc.TrackLocalStaticRTP) error {
+func (r *Rooms) Set(room, user string, kind webrtc.RTPCodecType, track *webrtc.TrackLocalStaticRTP, src Sources) error {
 	reply := make(chan error, 1)
 	select {
-	case r.set <- setRequest{k: key{room, user}, kind: kind, track: track, reply: reply}:
+	case r.set <- setRequest{k: key{room, user}, kind: kind, track: track, reply: reply, src: src}:
 	case <-r.done:
 		return ErrClosed
 	}

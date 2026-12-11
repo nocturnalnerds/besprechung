@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -21,20 +22,27 @@ type SFU struct {
 func New(rooms *Rooms) *SFU { return &SFU{rooms: rooms} }
 
 // newPeerConnection creates a connection that closes itself when it fails.
-func newPeerConnection() (*webrtc.PeerConnection, error) {
+// The returned channel is closed once the connection is closed, for any reason.
+func newPeerConnection() (*webrtc.PeerConnection, <-chan struct{}, error) {
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+
+	closed := make(chan struct{})
+	var once sync.Once
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if state == webrtc.PeerConnectionStateFailed {
-			_ = pc.Close()
+		switch state {
+		case webrtc.PeerConnectionStateFailed:
+			_ = pc.Close() // Close moves the state to Closed, which lands in the case below
+		case webrtc.PeerConnectionStateClosed:
+			once.Do(func() { close(closed) })
 		}
 	})
 
-	return pc, nil
+	return pc, closed, nil
 }
 
 // negotiateConnection applies the browser's offer and returns our answer once
@@ -74,7 +82,7 @@ func negotiateConnection(ctx context.Context, pc *webrtc.PeerConnection, offer w
 	return pc.LocalDescription(), nil
 }
 
-func (s *SFU) forward(pc *webrtc.PeerConnection, room, user string, remote *webrtc.TrackRemote) {
+func (s *SFU) forward(pc *webrtc.PeerConnection, closed <-chan struct{}, room, user string, remote *webrtc.TrackRemote) {
 	local, err := webrtc.NewTrackLocalStaticRTP(
 		remote.Codec().RTPCodecCapability,
 		remote.ID(),
@@ -86,20 +94,33 @@ func (s *SFU) forward(pc *webrtc.PeerConnection, room, user string, remote *webr
 		return
 	}
 
-	if err := s.rooms.Set(room, user, remote.Kind(), local); err != nil {
+	// Only video has keyframes. For audio, plis and request stay nil.
+	var plis chan struct{}
+	var request func()
+	if remote.Kind() == webrtc.RTPCodecTypeVideo {
+		plis = make(chan struct{}, 1) // buffer 1: many viewers asking at once become one request
+		request = func() {
+			select {
+			case plis <- struct{}{}:
+			default: // a request is already pending
+			}
+		}
+	}
+
+	src := Sources{Keyframe: request, Done: closed}
+	if err := s.rooms.Set(room, user, remote.Kind(), local, src); err != nil {
 		log.Printf("room %s user %s: set %s track: %v", room, user, remote.Kind(), err)
 		_ = pc.Close()
 		return
 	}
 	defer s.rooms.Remove(room, user, local)
 
-	// Keyframes only exist for video, so only video needs the PLI ticker.
 	if remote.Kind() == webrtc.RTPCodecTypeVideo {
 		done := make(chan struct{})
 		defer close(done)
 
 		go func() {
-			ticker := time.NewTicker(pliInterval)
+			ticker := time.NewTicker(pliInterval) // safety net if a viewer's request gets lost
 			defer ticker.Stop()
 
 			for {
@@ -107,12 +128,13 @@ func (s *SFU) forward(pc *webrtc.PeerConnection, room, user string, remote *webr
 				case <-done:
 					return
 				case <-ticker.C:
-					err := pc.WriteRTCP([]rtcp.Packet{
-						&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())},
-					})
-					if err != nil {
-						return
-					}
+				case <-plis:
+				}
+				err := pc.WriteRTCP([]rtcp.Packet{
+					&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())},
+				})
+				if err != nil {
+					return
 				}
 			}
 		}()
@@ -151,8 +173,26 @@ func drainRTCP(sender *webrtc.RTPSender) {
 	}
 }
 
+// relayFeedback reads what a viewer's browser sends back and passes keyframe
+func relayFeedback(sender *webrtc.RTPSender, requestKeyframe func()) {
+	for {
+		pkts, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		for _, p := range pkts {
+			switch p.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				if requestKeyframe != nil {
+					requestKeyframe()
+				}
+			}
+		}
+	}
+}
+
 func (s *SFU) Publish(ctx context.Context, room, user string, offer webrtc.SessionDescription) (*webrtc.SessionDescription, error) {
-	pc, err := newPeerConnection()
+	pc, closed, err := newPeerConnection()
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +201,7 @@ func (s *SFU) Publish(ctx context.Context, room, user string, offer webrtc.Sessi
 		log.Printf("room %s user %s: got %s track (%s)", room, user, remote.Kind(), remote.Codec().MimeType)
 		switch remote.Kind() {
 		case webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio:
-			s.forward(pc, room, user, remote)
+			s.forward(pc, closed, room, user, remote)
 		default:
 			drain(remote)
 		}
@@ -177,28 +217,38 @@ func (s *SFU) Subscribe(ctx context.Context, room, target string, offer webrtc.S
 		return nil, ErrNoPublisher
 	}
 
-	pc, err := newPeerConnection()
+	pc, closed, err := newPeerConnection()
 	if err != nil {
 		return nil, err
 	}
 
-	added := 0
-	for _, track := range []*webrtc.TrackLocalStaticRTP{pub.Video, pub.Audio} {
-		if track == nil {
-			continue
-		}
-		sender, err := pc.AddTrack(track)
-		if err != nil {
-			_ = pc.Close()
-			return nil, err
-		}
-		go drainRTCP(sender)
-		added++
-	}
-	if added == 0 {
+	videoSender, err := pc.AddTrack(pub.Video)
+	if err != nil {
 		_ = pc.Close()
-		return nil, ErrNoPublisher
+		return nil, err
+	}
+	go relayFeedback(videoSender, pub.Keyframe)
+
+	audioSender, err := pc.AddTrack(pub.Audio)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+	go drainRTCP(audioSender)
+
+	answer, err := negotiateConnection(ctx, pc, offer)
+	if err != nil {
+		return nil, err // negotiateConnection already closed pc
 	}
 
-	return negotiateConnection(ctx, pc, offer)
+	go func() {
+		select {
+		case <-pub.Done: // the publisher is gone: stop serving a dead stream
+			log.Printf("room %s: closing viewer of %s, publisher gone", room, target)
+			_ = pc.Close()
+		case <-closed: // this viewer left first: nothing to do
+		}
+	}()
+
+	return answer, nil
 }
